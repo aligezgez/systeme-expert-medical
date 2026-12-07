@@ -87,10 +87,26 @@ NON = ("non", "n", "no")
 oui = set()           # symptomes confirmes
 non = set()           # symptomes refuses
 question = None       # symptome en cours de question
-attente = "symptome"  # "symptome", "reponse" ou "fin"
+attente = "symptome"  # "symptome", "reponse", "confirmation" ou "fin"
 deja_affiche = set()  # maladies deja annoncees
 suggestions = []      # symptomes proposes apres une faute de frappe
 avant = "symptome"    # etat avant la confirmation
+
+# ---------- Couleurs et polices ----------
+BG = "#f1f5f9"
+BLANC = "#ffffff"
+SOMBRE = "#0f172a"
+BLEU = "#2563eb"
+BLEU_CLAIR = "#dbeafe"
+GRIS = "#64748b"
+GRIS_CLAIR = "#e2e8f0"
+VERT = "#059669"
+VERT_CLAIR = "#d1fae5"
+ROUGE = "#dc2626"
+ROUGE_CLAIR = "#fee2e2"
+
+POLICE = "Segoe UI"
+
 
 def normaliser(texte):
     texte = unicodedata.normalize("NFD", texte.lower())
@@ -128,7 +144,12 @@ def chercher_suggestions(texte):
 # ---------- Affichage du chat ----------
 def ecrire(auteur, texte, tag):
     zone.config(state="normal")
-    zone.insert("end", f"{auteur} : {texte}\n\n", tag)
+    if tag == "doc":
+        zone.insert("end", "Médecin\n", "nom_doc")
+    else:
+        zone.insert("end", "Système\n", "nom_bot")
+    zone.insert("end", f" {texte} \n", tag)
+    zone.insert("end", "\n")
     zone.config(state="disabled")
     zone.see("end")
 
@@ -171,7 +192,7 @@ def annoncer_regles_completes():
         raison = " + ".join(NOMS[s] for s in tous)
         regles_txt = ", ".join(str(i) for i in ids)
         systeme(
-            f"Hypothèse possible : {nom}\n"
+            f"✔ Hypothèse possible : {nom}\n"
             f"Description : {DESCRIPTIONS[maladie]}\n"
             f"Raison (règles {regles_txt}) : {raison}",
             "resultat"
@@ -212,6 +233,7 @@ def afficher_fin():
     texte += "\n\nCliquez sur « Nouveau patient » pour recommencer."
     systeme(texte)
 
+
 def bloquer_chat():
     entree.config(state="disabled")
     bouton_envoyer.config(state="disabled")
@@ -229,11 +251,12 @@ def poser_suivante():
     question = prochaine_question()
     if question:
         attente = "reponse"
-        systeme(f"Le patient a-t-il : {NOMS[question]} ? (oui / non)")
+        systeme(f"Le patient a-t-il : {NOMS[question]} ?")
     else:
         attente = "fin"
         afficher_fin()
         bloquer_chat()
+    rafraichir()
 
 
 def confirmer(symptome):
@@ -242,6 +265,9 @@ def confirmer(symptome):
     if symptome in ALERTES:
         systeme("ATTENTION : signe d'alerte détecté ! "
                 "Une évaluation médicale urgente est nécessaire.", "alerte")
+        lbl_banniere.config(
+            text=f"⚠  Signe d'alerte : {NOMS[symptome]} — évaluation médicale urgente")
+        banniere.pack(fill="x", before=zone, pady=(0, 6))
 
 
 def ajouter_nouveau(symptome):
@@ -258,14 +284,15 @@ def proposer_suggestion():
     global attente
     if suggestions:
         attente = "confirmation"
-        systeme(f"Vouliez-vous dire : {NOMS[suggestions[0]]} ? (oui / non)")
+        systeme(f"Vouliez-vous dire : {NOMS[suggestions[0]]} ?")
         return
     systeme("Je ne trouve pas ce symptôme. Utilisez la liste à droite.")
     attente = avant
     if avant == "reponse":
-        systeme(f"Le patient a-t-il : {NOMS[question]} ? (oui / non)")
+        systeme(f"Le patient a-t-il : {NOMS[question]} ?")
 
-def envoyer(event=None):
+
+def traiter():
     global avant
     if attente == "fin":
         return
@@ -322,6 +349,26 @@ def envoyer(event=None):
                 "Utilisez la liste à droite.")
 
 
+def envoyer(event=None):
+    traiter()
+    maj_boutons()
+
+
+def repondre(mot):
+    # Boutons rapides Oui / Non
+    if attente not in ("reponse", "confirmation"):
+        return
+    entree.delete(0, "end")
+    entree.insert(0, mot)
+    envoyer()
+
+
+def maj_boutons():
+    etat = "normal" if attente in ("reponse", "confirmation") else "disabled"
+    btn_oui.config(state=etat)
+    btn_non.config(state=etat)
+
+
 def nouveau_patient():
     global question, attente
     debloquer_chat()
@@ -332,10 +379,12 @@ def nouveau_patient():
     suggestions.clear()
     question = None
     attente = "symptome"
+    banniere.pack_forget()
     zone.config(state="normal")
     zone.delete("1.0", "end")
     zone.config(state="disabled")
     systeme("Bonjour docteur. Quel est le premier symptôme du patient ?")
+    rafraichir()
 
 
 # ---------- Panneau des symptomes ----------
@@ -345,6 +394,14 @@ def correspond(code, filtre):
     return all(any(m.startswith(f) for m in mots) for f in filtre.split())
 
 
+def libelle(code):
+    if code in oui:
+        return "✔ " + NOMS[code]
+    if code in non:
+        return "✘ " + NOMS[code]
+    return NOMS[code]
+
+
 def remplir_arbre(filtre=""):
     arbre.delete(*arbre.get_children())
     f = normaliser(filtre)
@@ -352,9 +409,19 @@ def remplir_arbre(filtre=""):
         visibles = [c for c in codes if correspond(c, f)]
         if not visibles:
             continue
-        parent = arbre.insert("", "end", text=categorie, open=True)
+        parent = arbre.insert("", "end", text=categorie, open=True,
+                              tags=("categorie",))
         for c in visibles:
-            arbre.insert(parent, "end", iid=c, text=NOMS[c])
+            arbre.insert(parent, "end", iid=c, text=libelle(c),
+                         tags=(etat_symptome(c),))
+
+
+def etat_symptome(code):
+    if code in oui:
+        return "oui"
+    if code in non:
+        return "non"
+    return "neutre"
 
 
 def double_clic(event):
@@ -364,79 +431,228 @@ def double_clic(event):
     if item in NOMS:
         medecin(NOMS[item])
         ajouter_nouveau(item)
+        maj_boutons()
+
+
+# ---------- Panneau d'analyse en direct ----------
+def rafraichir_analyse():
+    for w in cadre_analyse.winfo_children():
+        w.destroy()
+
+    if oui:
+        lbl_confirmes.config(
+            text=", ".join(NOMS[s] for s in sorted(oui, key=lambda x: NOMS[x])),
+            fg=SOMBRE)
+    else:
+        lbl_confirmes.config(text="Aucun pour le moment", fg=GRIS)
+
+    lignes = []
+    for maladie, (ids, tous) in MALADIES.items():
+        nb = sum(s in oui for s in tous)
+        ecartee = any(s in non for s in tous)
+        lignes.append((not ecartee, nb / len(tous), maladie, nb, len(tous),
+                       ecartee))
+    lignes.sort(reverse=True)
+
+    for _, ratio, maladie, nb, total, ecartee in lignes:
+        if maladie in deja_affiche:
+            style, couleur, marque = "Vert.Horizontal.TProgressbar", VERT, "✔ "
+        elif ecartee:
+            style, couleur, marque = "Gris.Horizontal.TProgressbar", GRIS, ""
+        else:
+            style, couleur, marque = "Bleu.Horizontal.TProgressbar", SOMBRE, ""
+        nom = marque + maladie.replace("_", " ").capitalize()
+        if ecartee:
+            nom += "  (écartée)"
+
+        ligne = tk.Frame(cadre_analyse, bg=BLANC)
+        ligne.pack(fill="x", pady=4)
+        haut = tk.Frame(ligne, bg=BLANC)
+        haut.pack(fill="x")
+        tk.Label(haut, text=nom, anchor="w", bg=BLANC, fg=couleur,
+                 font=(POLICE, 10, "bold" if maladie in deja_affiche else "normal")
+                 ).pack(side="left")
+        tk.Label(haut, text=f"{nb}/{total}", bg=BLANC, fg=GRIS,
+                 font=(POLICE, 9)).pack(side="right")
+        ttk.Progressbar(ligne, style=style, maximum=100,
+                        value=ratio * 100).pack(fill="x")
+
+
+def rafraichir():
+    # Met a jour le panneau d'analyse, l'arbre et la barre d'etat
+    rafraichir_analyse()
+    for code in NOMS:
+        if arbre.exists(code):
+            arbre.item(code, text=libelle(code), tags=(etat_symptome(code),))
+    statut.config(text=f"{len(oui)} symptôme(s) confirmé(s)  •  "
+                       f"{len(non)} écarté(s)  •  "
+                       f"{len(deja_affiche)} hypothèse(s)")
+    maj_boutons()
 
 
 # ---------- Interface Tkinter ----------
 fenetre = tk.Tk()
-fenetre.title("Système Expert Médical - Chat")
-fenetre.geometry("1100x700")
-fenetre.configure(bg="#f0f2f5")
+fenetre.title("Système Expert Médical")
+fenetre.geometry("1180x740")
+fenetre.minsize(980, 620)
+fenetre.configure(bg=BG)
 
-titre = tk.Label(fenetre, text="SYSTÈME EXPERT MÉDICAL",
-                 font=("Arial", 20, "bold"), bg="#f0f2f5", fg="#1f2937")
-titre.pack(pady=10)
+# Styles ttk
+style = ttk.Style()
+style.theme_use("clam")
+for nom_style, couleur in (("Bleu", BLEU), ("Vert", VERT), ("Gris", "#94a3b8")):
+    style.configure(f"{nom_style}.Horizontal.TProgressbar",
+                    troughcolor=GRIS_CLAIR, background=couleur,
+                    bordercolor=GRIS_CLAIR, lightcolor=couleur,
+                    darkcolor=couleur, thickness=10)
+style.configure("Treeview", font=(POLICE, 11), rowheight=28,
+                background=BLANC, fieldbackground=BLANC, borderwidth=0)
+style.map("Treeview", background=[("selected", BLEU_CLAIR)],
+          foreground=[("selected", SOMBRE)])
+style.configure("TNotebook", background=BG, borderwidth=0)
+style.configure("TNotebook.Tab", font=(POLICE, 10, "bold"), padding=(14, 6))
 
-avertissement = tk.Label(
-    fenetre,
-    text="Projet pédagogique : ces résultats sont des hypothèses, pas un diagnostic médical.",
-    font=("Arial", 10, "italic"), bg="#f0f2f5", fg="#b91c1c")
-avertissement.pack(side="bottom", pady=5)
+# En-tete
+entete = tk.Frame(fenetre, bg=SOMBRE)
+entete.pack(fill="x")
+tk.Label(entete, text="⚕  Système Expert Médical", bg=SOMBRE, fg="white",
+         font=(POLICE, 17, "bold")).pack(side="left", padx=20, pady=12)
+tk.Button(entete, text="＋ Nouveau patient", command=nouveau_patient,
+          font=(POLICE, 10, "bold"), bg=BLEU, fg="white", bd=0,
+          activebackground="#1d4ed8", activeforeground="white",
+          cursor="hand2", padx=14, pady=6).pack(side="right", padx=20)
 
-corps = tk.Frame(fenetre, bg="#f0f2f5")
-corps.pack(fill="both", expand=True, padx=20)
+# Pied de page
+pied = tk.Frame(fenetre, bg=BG)
+pied.pack(side="bottom", fill="x", pady=(0, 6))
+statut = tk.Label(pied, text="", bg=BG, fg=GRIS, font=(POLICE, 9))
+statut.pack(side="left", padx=20)
+tk.Label(pied,
+         text="Projet pédagogique : ces résultats sont des hypothèses, "
+              "pas un diagnostic médical.",
+         font=(POLICE, 9, "italic"), bg=BG, fg=ROUGE).pack(side="right", padx=20)
+
+corps = tk.Frame(fenetre, bg=BG)
+corps.pack(fill="both", expand=True, padx=20, pady=12)
 
 # Partie gauche : chat
-gauche = tk.Frame(corps, bg="#f0f2f5")
+gauche = tk.Frame(corps, bg=BG)
 gauche.pack(side="left", fill="both", expand=True)
 
-zone = scrolledtext.ScrolledText(gauche, wrap="word", font=("Arial", 12),
-                                 state="disabled", bg="white", height=22)
-zone.pack(fill="both", expand=True, pady=5)
-zone.tag_config("bot", foreground="#1f2937")
-zone.tag_config("doc", foreground="#2563eb")
-zone.tag_config("resultat", foreground="#047857", font=("Arial", 12, "bold"))
-zone.tag_config("alerte", foreground="#b91c1c", font=("Arial", 12, "bold"))
+zone = scrolledtext.ScrolledText(gauche, wrap="word", font=(POLICE, 12),
+                                 state="disabled", bg=BLANC, bd=0,
+                                 highlightthickness=1,
+                                 highlightbackground=GRIS_CLAIR,
+                                 padx=10, pady=10, height=22)
+zone.pack(fill="both", expand=True)
+zone.tag_config("nom_bot", foreground=GRIS, font=(POLICE, 9, "bold"),
+                lmargin1=14, lmargin2=14)
+zone.tag_config("nom_doc", foreground=GRIS, font=(POLICE, 9, "bold"),
+                justify="right", rmargin=14)
+zone.tag_config("bot", background=GRIS_CLAIR, foreground=SOMBRE,
+                lmargin1=14, lmargin2=14, rmargin=90,
+                spacing1=6, spacing3=6)
+zone.tag_config("doc", background=BLEU, foreground="white",
+                justify="right", lmargin1=90, lmargin2=90, rmargin=14,
+                spacing1=6, spacing3=6)
+zone.tag_config("resultat", background=VERT_CLAIR, foreground="#065f46",
+                font=(POLICE, 12, "bold"), lmargin1=14, lmargin2=14,
+                rmargin=40, spacing1=6, spacing3=6)
+zone.tag_config("alerte", background=ROUGE_CLAIR, foreground="#991b1b",
+                font=(POLICE, 12, "bold"), lmargin1=14, lmargin2=14,
+                rmargin=40, spacing1=6, spacing3=6)
 
-bas = tk.Frame(gauche, bg="#f0f2f5")
-bas.pack(fill="x", pady=8)
+# Banniere d'alerte (cachee par defaut)
+banniere = tk.Frame(gauche, bg=ROUGE)
+lbl_banniere = tk.Label(banniere, text="", bg=ROUGE, fg="white",
+                        font=(POLICE, 11, "bold"), pady=8)
+lbl_banniere.pack(fill="x")
 
-entree = tk.Entry(bas, font=("Arial", 13))
-entree.pack(side="left", fill="x", expand=True, ipady=6)
+# Zone de saisie
+bas = tk.Frame(gauche, bg=BG)
+bas.pack(fill="x", pady=(10, 0))
+
+rapide = tk.Frame(bas, bg=BG)
+rapide.pack(fill="x", pady=(0, 8))
+btn_oui = tk.Button(rapide, text="✔  Oui", command=lambda: repondre("oui"),
+                    font=(POLICE, 10, "bold"), bg=VERT, fg="white", bd=0,
+                    activebackground="#047857", activeforeground="white",
+                    disabledforeground="#cbd5e1", cursor="hand2",
+                    padx=22, pady=5, state="disabled")
+btn_oui.pack(side="left", padx=(0, 8))
+btn_non = tk.Button(rapide, text="✘  Non", command=lambda: repondre("non"),
+                    font=(POLICE, 10, "bold"), bg=ROUGE, fg="white", bd=0,
+                    activebackground="#b91c1c", activeforeground="white",
+                    disabledforeground="#cbd5e1", cursor="hand2",
+                    padx=22, pady=5, state="disabled")
+btn_non.pack(side="left")
+
+saisie = tk.Frame(bas, bg=BG)
+saisie.pack(fill="x")
+entree = tk.Entry(saisie, font=(POLICE, 13), bd=0, highlightthickness=1,
+                  highlightbackground=GRIS_CLAIR, highlightcolor=BLEU)
+entree.pack(side="left", fill="x", expand=True, ipady=9)
 entree.bind("<Return>", envoyer)
 entree.focus()
 
-bouton_envoyer = tk.Button(bas, text="Envoyer", command=envoyer,
-                           font=("Arial", 11, "bold"),
-                           bg="#2563eb", fg="white", padx=15)
-bouton_envoyer.pack(side="left", padx=5)
-tk.Button(bas, text="Nouveau patient", command=nouveau_patient,
-          font=("Arial", 11, "bold"), bg="#6b7280", fg="white",
-          padx=15).pack(side="left")
+bouton_envoyer = tk.Button(saisie, text="Envoyer  ➤", command=envoyer,
+                           font=(POLICE, 11, "bold"), bg=BLEU, fg="white",
+                           bd=0, activebackground="#1d4ed8",
+                           activeforeground="white", cursor="hand2",
+                           padx=18, pady=8)
+bouton_envoyer.pack(side="left", padx=(8, 0))
 
-# Partie droite : panneau des symptomes
-droite = tk.Frame(corps, bg="#f0f2f5", width=280)
-droite.pack(side="right", fill="y", padx=(15, 0), pady=5)
+# Partie droite : onglets
+droite = tk.Frame(corps, bg=BG, width=330)
+droite.pack(side="right", fill="y", padx=(16, 0))
+droite.pack_propagate(False)
 
-tk.Label(droite, text="Liste des symptômes", font=("Arial", 12, "bold"),
-         bg="#f0f2f5", fg="#1f2937").pack(anchor="w")
-tk.Label(droite, text="Double-clic pour ajouter", font=("Arial", 9, "italic"),
-         bg="#f0f2f5", fg="#555555").pack(anchor="w")
+onglets = ttk.Notebook(droite)
+onglets.pack(fill="both", expand=True)
+
+# Onglet 1 : liste des symptomes
+onglet_symp = tk.Frame(onglets, bg=BLANC, padx=10, pady=10)
+onglets.add(onglet_symp, text="Symptômes")
+
+tk.Label(onglet_symp, text="Double-clic pour ajouter un symptôme",
+         font=(POLICE, 9, "italic"), bg=BLANC, fg=GRIS).pack(anchor="w")
 
 recherche = tk.StringVar()
 recherche.trace_add("write", lambda *args: remplir_arbre(recherche.get()))
-tk.Entry(droite, textvariable=recherche, font=("Arial", 11)).pack(
-    fill="x", pady=5, ipady=3)
+tk.Entry(onglet_symp, textvariable=recherche, font=(POLICE, 11), bd=0,
+         highlightthickness=1, highlightbackground=GRIS_CLAIR,
+         highlightcolor=BLEU).pack(fill="x", pady=8, ipady=5)
 
-cadre_arbre = tk.Frame(droite)
+cadre_arbre = tk.Frame(onglet_symp, bg=BLANC)
 cadre_arbre.pack(fill="both", expand=True)
 
 arbre = ttk.Treeview(cadre_arbre, show="tree", selectmode="browse")
 barre = ttk.Scrollbar(cadre_arbre, orient="vertical", command=arbre.yview)
 arbre.configure(yscrollcommand=barre.set)
-arbre.column("#0", width=250)
+arbre.column("#0", width=270)
+arbre.tag_configure("categorie", font=(POLICE, 10, "bold"), foreground=GRIS)
+arbre.tag_configure("oui", foreground=VERT, font=(POLICE, 11, "bold"))
+arbre.tag_configure("non", foreground=ROUGE)
+arbre.tag_configure("neutre", foreground=SOMBRE)
 arbre.pack(side="left", fill="both", expand=True)
 barre.pack(side="right", fill="y")
 arbre.bind("<Double-1>", double_clic)
+
+# Onglet 2 : analyse en direct
+onglet_analyse = tk.Frame(onglets, bg=BLANC, padx=12, pady=10)
+onglets.add(onglet_analyse, text="Analyse en direct")
+
+tk.Label(onglet_analyse, text="Symptômes confirmés", font=(POLICE, 10, "bold"),
+         bg=BLANC, fg=SOMBRE).pack(anchor="w")
+lbl_confirmes = tk.Label(onglet_analyse, text="", bg=BLANC, fg=GRIS,
+                         font=(POLICE, 10), wraplength=280, justify="left",
+                         anchor="w")
+lbl_confirmes.pack(fill="x", pady=(2, 12))
+
+tk.Label(onglet_analyse, text="Maladies possibles", font=(POLICE, 10, "bold"),
+         bg=BLANC, fg=SOMBRE).pack(anchor="w")
+cadre_analyse = tk.Frame(onglet_analyse, bg=BLANC)
+cadre_analyse.pack(fill="both", expand=True, pady=(4, 0))
 
 remplir_arbre()
 nouveau_patient()
