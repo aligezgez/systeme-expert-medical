@@ -200,46 +200,61 @@ def annoncer_regles_completes():
 
 
 def maladies_proches():
-    # Maladies non confirmees avec au moins 50 % de symptomes confirmes
+    # Retient les 3 maladies non confirmees les plus proches,
+    # sans symptome explicitement refuse et avec au moins 50 % de correspondance.
     proches = []
     for maladie, (ids, tous) in MALADIES.items():
-        if maladie in deja_affiche:
+        if maladie in deja_affiche or any(s in non for s in tous):
             continue
         nb = sum(s in oui for s in tous)
-        if nb == 0 or nb / len(tous) < 0.5:
+        ratio = nb / len(tous) if tous else 0
+        if nb == 0 or ratio < 0.5:
             continue
-        refuses = [NOMS[s].lower() for s in tous if s in non]
-        proches.append((nb / len(tous), maladie, nb, len(tous), refuses))
+        proches.append((ratio, maladie, nb, len(tous)))
     proches.sort(reverse=True)
 
     lignes = []
-    for ratio, maladie, nb, total, refuses in proches[:3]:
+    for ratio, maladie, nb, total in proches[:3]:
         nom = maladie.replace("_", " ").capitalize()
-        ligne = f"- {nom} : {nb}/{total} symptômes confirmés"
-        if refuses:
-            ligne += ", écartée car pas de " + ", ".join(refuses)
-        lignes.append(ligne)
+        lignes.append(f"- {nom} : {nb}/{total} symptômes confirmés")
     return lignes
 
 
 def afficher_fin():
+    # Bilan final : maladies confirmées puis maladies proches non confirmées.
+    texte = "L'analyse des symptômes est terminée."
     if deja_affiche:
-        texte = "Fin de l'analyse."
+        noms = [m.replace("_", " ").capitalize()
+                for m in sorted(deja_affiche)]
+        texte += "\n\nHypothèse(s) confirmée(s) :\n" + "\n".join(
+            f"✔ {nom}" for nom in noms)
     else:
-        texte = "Fin de l'analyse : aucune maladie ne correspond."
+        texte += "\n\nAucune maladie n'a été confirmée."
+
     proches = maladies_proches()
     if proches:
-        texte += "\n\nMaladies proches (écartées) :\n" + "\n".join(proches)
-    texte += "\n\nCliquez sur « Nouveau patient » pour recommencer."
+        texte += "\n\nAutres hypothèses proches (non confirmées) :\n"
+        texte += "\n".join(proches)
+    else:
+        texte += "\n\nAucune autre hypothèse proche n'a été retenue."
+
+    texte += "\n\nCliquez sur « Nouveau patient » pour commencer une nouvelle analyse."
     systeme(texte)
+    onglets.select(onglet_analyse)
 
 
 def bloquer_chat():
-    entree.config(state="disabled")
-    bouton_envoyer.config(state="disabled")
+    # À la fin : cacher Oui/Non et remplacer la saisie par Nouveau patient.
+    rapide.pack_forget()
+    saisie.pack_forget()
+    bouton_nouveau.pack(fill="x", pady=(0, 2))
 
 
 def debloquer_chat():
+    # Au démarrage d'un nouveau patient, restaurer les contrôles habituels.
+    bouton_nouveau.pack_forget()
+    rapide.pack(fill="x", pady=(0, 8))
+    saisie.pack(fill="x")
     entree.config(state="normal")
     bouton_envoyer.config(state="normal")
     entree.focus()
@@ -455,15 +470,18 @@ def rafraichir_analyse():
     lignes.sort(reverse=True)
 
     for _, ratio, maladie, nb, total, ecartee in lignes:
+        proche = (not ecartee and nb > 0 and ratio >= 0.5
+                  and maladie not in deja_affiche)
         if maladie in deja_affiche:
             style, couleur, marque = "Vert.Horizontal.TProgressbar", VERT, "✔ "
+            statut_maladie = "  (confirmée)"
         elif ecartee:
             style, couleur, marque = "Gris.Horizontal.TProgressbar", GRIS, ""
+            statut_maladie = "  (écartée)"
         else:
             style, couleur, marque = "Bleu.Horizontal.TProgressbar", SOMBRE, ""
-        nom = marque + maladie.replace("_", " ").capitalize()
-        if ecartee:
-            nom += "  (écartée)"
+            statut_maladie = "  (proche)" if proche else ""
+        nom = marque + maladie.replace("_", " ").capitalize() + statut_maladie
 
         ligne = tk.Frame(cadre_analyse, bg=BLANC)
         ligne.pack(fill="x", pady=4)
@@ -517,10 +535,6 @@ entete = tk.Frame(fenetre, bg=SOMBRE)
 entete.pack(fill="x")
 tk.Label(entete, text="⚕  Système Expert Médical", bg=SOMBRE, fg="white",
          font=(POLICE, 17, "bold")).pack(side="left", padx=20, pady=12)
-tk.Button(entete, text="＋ Nouveau patient", command=nouveau_patient,
-          font=(POLICE, 10, "bold"), bg=BLEU, fg="white", bd=0,
-          activebackground="#1d4ed8", activeforeground="white",
-          cursor="hand2", padx=14, pady=6).pack(side="right", padx=20)
 
 # Pied de page
 pied = tk.Frame(fenetre, bg=BG)
@@ -602,6 +616,14 @@ bouton_envoyer = tk.Button(saisie, text="Envoyer  ➤", command=envoyer,
                            padx=18, pady=8)
 bouton_envoyer.pack(side="left", padx=(8, 0))
 
+# Ce bouton prend exactement la place du champ + Envoyer à la fin.
+bouton_nouveau = tk.Button(
+    bas, text="＋ Nouveau patient", command=nouveau_patient,
+    font=(POLICE, 11, "bold"), bg=BLEU, fg="white", bd=0,
+    activebackground="#1d4ed8", activeforeground="white",
+    cursor="hand2", padx=18, pady=9
+)
+
 # Partie droite : onglets
 droite = tk.Frame(corps, bg=BG, width=330)
 droite.pack(side="right", fill="y", padx=(16, 0))
@@ -655,5 +677,7 @@ cadre_analyse = tk.Frame(onglet_analyse, bg=BLANC)
 cadre_analyse.pack(fill="both", expand=True, pady=(4, 0))
 
 remplir_arbre()
+# Au démarrage, afficher l'onglet Symptômes.
+onglets.select(onglet_symp)
 nouveau_patient()
 fenetre.mainloop()
